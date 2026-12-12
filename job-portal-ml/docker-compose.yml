@@ -1,0 +1,87 @@
+x-backend: &backend
+  image: ${COMPOSE_PROJECT_NAME:-job-portal-ml}-backend:local
+  pull_policy: never
+  env_file: .env
+  environment:
+    POSTGRES_HOST: db
+    STATIC_ROOT: /tmp/workframe-static
+    DEMO_SAMPLE_DIR: /tmp/workframe-samples
+    REDIS_URL: redis://redis:6379/0
+    EMAIL_BACKEND: django.core.mail.backends.smtp.EmailBackend
+    EMAIL_HOST: mail
+    EMAIL_PORT: 1025
+  volumes:
+    - private:/app/private
+    - artifacts:/app/artifacts
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-workframe}
+      POSTGRES_USER: ${POSTGRES_USER:-workframe}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7.4-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  backend:
+    <<: *backend
+    build:
+      context: ./backend
+      args:
+        PIP_DEFAULT_TIMEOUT: ${PIP_DEFAULT_TIMEOUT:-120}
+        PIP_RETRIES: ${PIP_RETRIES:-10}
+        WORKFRAME_PIP_OFFLINE: ${WORKFRAME_PIP_OFFLINE:-0}
+    command: sh -c 'python manage.py migrate --noinput && python manage.py collectstatic --noinput && python manage.py runserver 0.0.0.0:8002'
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8002/health/ready/').read()"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  worker:
+    <<: *backend
+    command: celery -A config worker --loglevel=INFO --concurrency=2
+    depends_on:
+      backend:
+        condition: service_healthy
+  beat:
+    <<: *backend
+    command: celery -A config beat --loglevel=INFO --schedule=/tmp/celerybeat
+    depends_on:
+      backend:
+        condition: service_healthy
+  frontend:
+    build:
+      context: ./frontend
+      target: development
+    environment:
+      API_TARGET: http://backend:8002
+    ports:
+      - "${WORKFRAME_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+  mail:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "127.0.0.1:8025:8025"
+volumes:
+  postgres:
+  private:
+  artifacts:

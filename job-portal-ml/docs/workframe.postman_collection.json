@@ -1,0 +1,49 @@
+{
+  "info": {
+    "name": "Workframe API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base", "value": "http://localhost:3000/api/v1" },
+    { "key": "email", "value": "candidate@workframe.test" },
+    { "key": "password", "value": "" },
+    { "key": "csrf", "value": "" },
+    { "key": "access", "value": "" },
+    { "key": "job_id", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Fetch CSRF token",
+      "request": { "method": "GET", "url": "{{base}}/auth/csrf/" },
+      "event": [{ "listen": "test", "script": { "exec": ["pm.collectionVariables.set('csrf', pm.response.json().csrfToken);"] } }]
+    },
+    {
+      "name": "Sign in",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/auth/login/",
+        "header": [{ "key": "Content-Type", "value": "application/json" }, { "key": "X-CSRFToken", "value": "{{csrf}}" }],
+        "body": { "mode": "raw", "raw": "{\"email\":\"{{email}}\",\"password\":\"{{password}}\"}" }
+      },
+      "event": [{ "listen": "test", "script": { "exec": ["pm.response.to.have.status(200);", "pm.collectionVariables.set('access', pm.response.json().access);"] } }]
+    },
+    {
+      "name": "Search jobs",
+      "request": { "method": "GET", "url": "{{base}}/jobs/?q=Python&work_mode=remote" },
+      "event": [{ "listen": "test", "script": { "exec": ["const first = pm.response.json().results[0];", "if (first) pm.collectionVariables.set('job_id', first.id);"] } }]
+    },
+    {
+      "name": "View recommendations",
+      "request": { "method": "GET", "url": "{{base}}/recommendations/jobs/", "header": [{ "key": "Authorization", "value": "Bearer {{access}}" }] }
+    },
+    {
+      "name": "Apply to selected job",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/jobs/{{job_id}}/apply/",
+        "header": [{ "key": "Authorization", "value": "Bearer {{access}}" }, { "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"cover_letter\":\"I am interested in this role.\"}" }
+      }
+    }
+  ]
+}

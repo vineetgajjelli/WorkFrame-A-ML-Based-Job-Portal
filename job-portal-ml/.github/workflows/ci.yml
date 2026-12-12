@@ -1,0 +1,78 @@
+name: Verify Workframe
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_PASSWORD: ci-only
+      POSTGRES_USER: workframe
+      POSTGRES_DB: workframe
+      ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+      SECURE_COOKIES: "0"
+      REQUIRE_MALWARE_SCANNER: "0"
+      DEMO_MODE: "1"
+      CELERY_EAGER: "1"
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: workframe
+          POSTGRES_USER: workframe
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7.4-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Prepare ephemeral secrets
+        run: |
+          echo "DJANGO_SECRET_KEY=$(openssl rand -hex 48)" >> "$GITHUB_ENV"
+          echo "WORKFRAME_DEMO_PASSWORD=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
+      - run: pip install -r backend/requirements.txt && pip install pip-audit ruff pytest-cov
+      - name: Check and test backend
+        working-directory: backend
+        run: |
+          ruff check --select E9,F63,F7,F82 .
+          python manage.py check
+          python manage.py makemigrations --check
+          python manage.py migrate
+          pytest --cov=portal --cov=ml_engine --cov-report=term-missing
+          coverage report --include="*/portal/auth.py,*/portal/services.py,*/portal/tasks.py,*/ml_engine/scoring.py,*/ml_engine/resume_parser.py" --fail-under=80
+          python manage.py seed_demo --password "$WORKFRAME_DEMO_PASSWORD"
+          python manage.py evaluate_matching
+          python manage.py runserver 127.0.0.1:8002 --noreload > /tmp/workframe-backend.log 2>&1 &
+      - name: Check and test frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+          npm run build
+          npx playwright install --with-deps chromium
+          npm run preview > /tmp/workframe-frontend.log 2>&1 &
+          curl --fail --retry 15 --retry-connrefused http://localhost:3000/health/ready/
+          npm run e2e
+      - name: Audit dependencies
+        run: |
+          pip-audit --no-deps --disable-pip -r backend/requirements.txt
+          npm --prefix frontend audit --audit-level=high
+      - name: Build deployable images
+        run: |
+          docker build -t workframe-api:ci backend
+          docker build --target production -t workframe-web:ci frontend

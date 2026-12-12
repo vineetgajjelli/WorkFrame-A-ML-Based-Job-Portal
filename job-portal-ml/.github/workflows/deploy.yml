@@ -1,0 +1,32 @@
+name: Request deployment
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        required: true
+        type: choice
+        options: [staging, production]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  deploy:
+    environment: ${{ inputs.environment }}
+    concurrency: deploy-${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch the approved revision to the deployment service
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+          REVISION: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.environment }}
+        run: |
+          test -n "$DEPLOY_URL" && test -n "$DEPLOY_TOKEN"
+          gh run list --repo "$REPOSITORY" --workflow ci.yml --commit "$REVISION" --json conclusion \
+            --jq 'any(.[]; .conclusion == "success")' | grep -qx true
+          jq -n --arg revision "$REVISION" --arg environment "$TARGET" '{revision:$revision,environment:$environment}' |
+            curl --fail-with-body --max-time 60 --proto '=https' --request POST "$DEPLOY_URL" \
+              --header "Authorization: Bearer $DEPLOY_TOKEN" --header "Content-Type: application/json" --data-binary @-
